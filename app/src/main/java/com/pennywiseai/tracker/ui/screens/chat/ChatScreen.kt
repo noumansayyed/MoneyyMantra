@@ -1673,3 +1673,5 @@ private fun ChatEmptyState(onPromptClick: (String) -> Unit) {
         }
     }
 }
+
+//error
