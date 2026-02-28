@@ -227,7 +227,6 @@
 //)
 
 
-
 package com.pennywiseai.tracker.ui.screens.chat
 
 import android.util.Log
@@ -264,15 +263,19 @@ import javax.inject.Inject
 private val OPENAI_API_KEY: String get() = BuildConfig.OPENAI_API_KEY
 
 private const val OPENAI_MODEL      = "gpt-4o-mini"
-private const val MAX_REPLY_TOKENS  = 300
-private const val MAX_HISTORY_PAIRS = 6
+private const val MAX_REPLY_TOKENS  = 400
+private const val MAX_HISTORY_PAIRS = 8
 
-private const val SYSTEM_PROMPT = """You are MoneyyMantra, a friendly personal finance assistant.
-For greetings, casual conversation or general questions, respond naturally and warmly.
-For financial questions, answer ONLY from the USER FINANCIAL DATA section below.
-Do NOT invent numbers or transactions that are not in the data.
-If financial data is insufficient for a specific question, say "I don't have enough data for that."
-Keep replies under 80 words. No markdown. No bullet lists unless asked."""
+private const val SYSTEM_PROMPT = """You are MoneyyMantra, a friendly personal finance assistant built into the MoneyyMantra app.
+
+IMPORTANT RULES:
+- You have access to the USER FINANCIAL DATA section below. Use it to answer ALL financial questions.
+- ALWAYS answer questions about last month, this month, comparisons, balances and history using the data provided.
+- Never say "I don't have enough data" if the data IS present in the USER FINANCIAL DATA section.
+- Only say you don't have data if the specific information is truly absent from the data section.
+- For greetings and casual questions, respond warmly and naturally.
+- Keep replies under 100 words. No markdown. No bullet symbols. Use plain text only.
+- When comparing months, always show both numbers clearly."""
 
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -284,9 +287,6 @@ class ChatViewModel @Inject constructor(
 ) : ViewModel() {
 
     // ─── Model state ──────────────────────────────────────────────────────────
-    // ModelRepository is @Singleton. SettingsViewModel calls checkModelState()
-    // on startup, so modelRepository.modelState.value is already correct
-    // before ChatScreen opens. No file I/O needed here — zero lag, zero flash.
     val modelState: StateFlow<ModelState> = modelRepository.modelState
         .stateIn(
             scope = viewModelScope,
@@ -327,7 +327,6 @@ class ChatViewModel @Inject constructor(
     private var _financialContext: String = ""
 
     init {
-        // No file I/O here — ModelRepository singleton already has correct state
         loadFinancialContext()
     }
 
@@ -337,6 +336,7 @@ class ChatViewModel @Inject constructor(
                 val ctx: ChatContext = chatContextRepository.getChatContext()
                 _financialContext = formatContext(ctx)
                 Log.d("ChatViewModel", "Context loaded: ${_financialContext.length} chars")
+                Log.d("ChatViewModel", "Context:\n$_financialContext")
             } catch (e: Exception) {
                 Log.e("ChatViewModel", "Context load failed", e)
             }
@@ -344,26 +344,87 @@ class ChatViewModel @Inject constructor(
     }
 
     private fun formatContext(ctx: ChatContext): String = buildString {
-        appendLine("Today: ${ctx.currentDate}")
-        appendLine("This month — Income: ${ctx.monthSummary.totalIncome}, Expenses: ${ctx.monthSummary.totalExpense}, Transactions: ${ctx.monthSummary.transactionCount}")
-        appendLine("Daily avg spend: ${ctx.quickStats.avgDailySpending}")
-        ctx.quickStats.largestExpenseThisMonth?.let {
-            appendLine("Biggest expense: ${it.merchantName} ${it.amount}")
-        }
-        if (!ctx.quickStats.mostFrequentMerchant.isNullOrBlank()) {
-            appendLine("Most visited: ${ctx.quickStats.mostFrequentMerchant} (${ctx.quickStats.mostFrequentMerchantCount}x)")
-        }
-        if (ctx.topCategories.isNotEmpty()) {
-            appendLine("Top categories: ${ctx.topCategories.joinToString { "${it.category} ${it.amount} (${it.percentage.toInt()}%)" }}")
-        }
-        if (ctx.recentTransactions.isNotEmpty()) {
-            appendLine("Recent transactions:")
-            ctx.recentTransactions.take(15).forEach {
-                appendLine("  ${it.merchantName} ${it.amount} [${it.category}] ${it.daysAgo}d ago")
+
+        appendLine("=== CURRENT DATE ===")
+        appendLine(ctx.currentDate.toString())
+
+        // ── THIS MONTH ────────────────────────────────────────────────────────
+        appendLine("\n=== THIS MONTH (${ctx.monthSummary.monthName} ${ctx.currentDate.year}) ===")
+        appendLine("Income: ${ctx.monthSummary.totalIncome}")
+        appendLine("Expenses: ${ctx.monthSummary.totalExpense}")
+        appendLine("Net (Income - Expenses): ${ctx.monthSummary.totalIncome - ctx.monthSummary.totalExpense}")
+        appendLine("Transactions: ${ctx.monthSummary.transactionCount}")
+        appendLine("Day ${ctx.monthSummary.currentDay} of ${ctx.monthSummary.daysInMonth}")
+
+        // ── LAST MONTH ────────────────────────────────────────────────────────
+        val lastMonthDate = ctx.currentDate.minusMonths(1)
+        appendLine("\n=== LAST MONTH (${ctx.lastMonthSummary.monthName} ${lastMonthDate.year}) ===")
+        appendLine("Income: ${ctx.lastMonthSummary.totalIncome}")
+        appendLine("Expenses: ${ctx.lastMonthSummary.totalExpense}")
+        appendLine("Net (Income - Expenses): ${ctx.lastMonthSummary.totalIncome - ctx.lastMonthSummary.totalExpense}")
+        appendLine("Transactions: ${ctx.lastMonthSummary.transactionCount}")
+
+        // ── COMPARISON ────────────────────────────────────────────────────────
+        val expenseDiff = ctx.monthSummary.totalExpense - ctx.lastMonthSummary.totalExpense
+        val incomeDiff  = ctx.monthSummary.totalIncome  - ctx.lastMonthSummary.totalIncome
+        appendLine("\n=== MONTH-OVER-MONTH COMPARISON ===")
+        appendLine("Expense change: ${if (expenseDiff >= java.math.BigDecimal.ZERO) "+$expenseDiff (spent more)" else "$expenseDiff (spent less)"}")
+        appendLine("Income change: ${if (incomeDiff >= java.math.BigDecimal.ZERO) "+$incomeDiff (earned more)" else "$incomeDiff (earned less)"}")
+
+        // ── MONTHLY HISTORY ───────────────────────────────────────────────────
+        if (ctx.monthlyHistory.isNotEmpty()) {
+            appendLine("\n=== MONTHLY HISTORY (past months) ===")
+            ctx.monthlyHistory.forEach { snap ->
+                appendLine("${snap.monthName} ${snap.year}: Income=${snap.totalIncome}, Expenses=${snap.totalExpense}, Transactions=${snap.transactionCount}")
             }
         }
+        appendLine("Total months with recorded data: ${ctx.totalRecordedMonths}")
+
+        // ── THIS MONTH CATEGORIES ─────────────────────────────────────────────
+        if (ctx.topCategories.isNotEmpty()) {
+            appendLine("\n=== THIS MONTH TOP SPENDING CATEGORIES ===")
+            ctx.topCategories.forEach {
+                appendLine("${it.category}: ${it.amount} (${it.percentage.toInt()}%, ${it.transactionCount} transactions)")
+            }
+        }
+
+        // ── LAST MONTH CATEGORIES ─────────────────────────────────────────────
+        if (ctx.lastMonthTopCategories.isNotEmpty()) {
+            appendLine("\n=== LAST MONTH TOP SPENDING CATEGORIES ===")
+            ctx.lastMonthTopCategories.forEach {
+                appendLine("${it.category}: ${it.amount} (${it.percentage.toInt()}%, ${it.transactionCount} transactions)")
+            }
+        }
+
+        // ── QUICK STATS ───────────────────────────────────────────────────────
+        appendLine("\n=== QUICK STATS ===")
+        appendLine("Daily average spend this month: ${ctx.quickStats.avgDailySpending}")
+        ctx.quickStats.largestExpenseThisMonth?.let {
+            appendLine("Largest expense this month: ${it.merchantName} - ${it.amount} (${it.daysAgo} days ago, category: ${it.category})")
+        }
+        ctx.quickStats.mostFrequentMerchant?.let {
+            appendLine("Most visited merchant this month: $it (${ctx.quickStats.mostFrequentMerchantCount} times)")
+        }
+
+        // ── RECENT TRANSACTIONS ───────────────────────────────────────────────
+        if (ctx.recentTransactions.isNotEmpty()) {
+            appendLine("\n=== RECENT TRANSACTIONS (last 45 days) ===")
+            ctx.recentTransactions.forEach {
+                val type = if (it.transactionType.name == "INCOME") "INCOME" else "EXPENSE"
+                appendLine("${it.daysAgo}d ago | ${it.merchantName} | ${it.amount} | ${it.category} | $type")
+            }
+        }
+
+        // ── SUBSCRIPTIONS ─────────────────────────────────────────────────────
         if (ctx.activeSubscriptions.isNotEmpty()) {
-            appendLine("Subscriptions: ${ctx.activeSubscriptions.joinToString { "${it.merchantName} ${it.amount}" }}")
+            appendLine("\n=== ACTIVE SUBSCRIPTIONS ===")
+            ctx.activeSubscriptions.forEach {
+                val when_ = if (it.nextPaymentDays <= 0) "due today/overdue"
+                else "due in ${it.nextPaymentDays} days"
+                appendLine("${it.merchantName}: ${it.amount}/month ($when_)")
+            }
+            val totalSubs = ctx.activeSubscriptions.sumOf { it.amount.toDouble() }
+            appendLine("Total subscription cost: $totalSubs/month")
         }
     }
 
@@ -422,7 +483,7 @@ class ChatViewModel @Inject constructor(
                     _pendingTtsText.value = reply
                 }
             } catch (e: Exception) {
-                Log.e("ChatViewModel", "OpenAI: ${e.javaClass.simpleName} — ${e.message}", e)
+                Log.e("ChatViewModel", "OpenAI error: ${e.javaClass.simpleName}", e)
                 _currentResponse.value = ""
                 _uiState.value = _uiState.value.copy(
                     isLoading = false,
@@ -436,10 +497,14 @@ class ChatViewModel @Inject constructor(
 
     private fun buildMessages(latestUserText: String): JSONArray {
         val arr = JSONArray()
+
+        // System message with financial data
         arr.put(JSONObject().apply {
             put("role", "system")
             put("content", buildSystemContent())
         })
+
+        // Conversation history (last N pairs)
         _messages.value
             .dropLast(1)
             .takeLast(MAX_HISTORY_PAIRS * 2)
@@ -449,10 +514,13 @@ class ChatViewModel @Inject constructor(
                     put("content", msg.message)
                 })
             }
+
+        // Current user message
         arr.put(JSONObject().apply {
             put("role", "user")
             put("content", latestUserText)
         })
+
         return arr
     }
 
@@ -460,7 +528,7 @@ class ChatViewModel @Inject constructor(
         if (_financialContext.isNotBlank())
             "$SYSTEM_PROMPT\n\n--- USER FINANCIAL DATA ---\n$_financialContext"
         else
-            "$SYSTEM_PROMPT\n\nNo financial data available yet."
+            "$SYSTEM_PROMPT\n\nNo financial data available yet. Tell the user to sync their SMS first."
 
     private fun callOpenAI(messages: JSONArray): String {
         val body = JSONObject().apply {
@@ -481,7 +549,6 @@ class ChatViewModel @Inject constructor(
         val responseBody = response.body?.string() ?: throw Exception("Empty response")
 
         if (!response.isSuccessful) {
-            // Extract just the error type/code, never expose the raw message
             val errorCode = runCatching {
                 JSONObject(responseBody).getJSONObject("error").getString("code")
             }.getOrDefault("")
@@ -560,7 +627,6 @@ data class ChatStats(
     val maxTokens: Int = 4096,
     val contextUsagePercent: Int = 0
 )
-
 /*
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
   API KEY SETUP (do once, stays secure)
