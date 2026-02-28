@@ -481,10 +481,14 @@ class ChatViewModel @Inject constructor(
         val responseBody = response.body?.string() ?: throw Exception("Empty response")
 
         if (!response.isSuccessful) {
-            val errMsg = runCatching {
-                JSONObject(responseBody).getJSONObject("error").getString("message")
-            }.getOrDefault("HTTP ${response.code}")
-            throw Exception(errMsg)
+            // Extract just the error type/code, never expose the raw message
+            val errorCode = runCatching {
+                JSONObject(responseBody).getJSONObject("error").getString("code")
+            }.getOrDefault("")
+            val errorType = runCatching {
+                JSONObject(responseBody).getJSONObject("error").getString("type")
+            }.getOrDefault("")
+            throw Exception("${response.code}:$errorType:$errorCode")
         }
 
         return JSONObject(responseBody)
