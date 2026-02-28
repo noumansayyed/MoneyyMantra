@@ -30,6 +30,7 @@ import com.pennywiseai.tracker.utils.CurrencyUtils
 import android.content.Intent
 import androidx.core.content.FileProvider
 import com.pennywiseai.tracker.core.Constants
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -102,11 +103,12 @@ class SettingsViewModel @Inject constructor(
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = 0
         )
-    
+
     init {
+        viewModelScope.launch(Dispatchers.IO) {
+            modelRepository.checkModelState()  // File I/O on IO thread
+        }
         checkDownloadStatus()
-        // Also sync with model repository
-        modelRepository.checkModelState()
     }
     
     private fun checkDownloadStatus() {

@@ -230,8 +230,6 @@
 
 package com.pennywiseai.tracker.ui.screens.chat
 
-
-import kotlinx.coroutines.flow.first
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -239,6 +237,7 @@ import com.pennywiseai.tracker.BuildConfig
 import com.pennywiseai.tracker.data.database.entity.ChatMessage
 import com.pennywiseai.tracker.data.model.ChatContext
 import com.pennywiseai.tracker.data.repository.AiContextRepository
+import com.pennywiseai.tracker.data.repository.ModelRepository
 import com.pennywiseai.tracker.data.repository.ModelState
 import com.pennywiseai.tracker.data.preferences.UserPreferencesRepository
 import com.pennywiseai.tracker.utils.TokenUtils
@@ -260,10 +259,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
-import com.pennywiseai.tracker.data.repository.ModelRepository
 
 // ─── CONSTANTS ────────────────────────────────────────────────────────────────
-// Key is read from BuildConfig — see setup instructions at bottom of this file
 private val OPENAI_API_KEY: String get() = BuildConfig.OPENAI_API_KEY
 
 private const val OPENAI_MODEL      = "gpt-4o-mini"
@@ -286,17 +283,21 @@ class ChatViewModel @Inject constructor(
     private val modelRepository: ModelRepository
 ) : ViewModel() {
 
-    // ─── UI state ─────────────────────────────────────────────────────────────
-
-    private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
-    val messages: StateFlow<List<ChatMessage>> = _messages.asStateFlow()
-
+    // ─── Model state ──────────────────────────────────────────────────────────
+    // ModelRepository is @Singleton. SettingsViewModel calls checkModelState()
+    // on startup, so modelRepository.modelState.value is already correct
+    // before ChatScreen opens. No file I/O needed here — zero lag, zero flash.
     val modelState: StateFlow<ModelState> = modelRepository.modelState
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
-            initialValue = ModelState.NOT_DOWNLOADED
+            initialValue = modelRepository.modelState.value
         )
+
+    // ─── Chat state ───────────────────────────────────────────────────────────
+
+    private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
+    val messages: StateFlow<List<ChatMessage>> = _messages.asStateFlow()
 
     private val _uiState = MutableStateFlow(ChatUiState())
     val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
@@ -315,14 +316,9 @@ class ChatViewModel @Inject constructor(
     private val _speakingMessageId = MutableStateFlow(0L)
     val speakingMessageId: StateFlow<Long> = _speakingMessageId.asStateFlow()
 
-    /** True = last input came from mic; AI reply will be auto-spoken */
     private val _voiceModeActive = MutableStateFlow(false)
     val voiceModeActive: StateFlow<Boolean> = _voiceModeActive.asStateFlow()
 
-    /**
-     * Carries the latest reply text that needs to be spoken by TTS.
-     * ChatScreen speaks it then calls onPendingTtsConsumed() to clear it.
-     */
     private val _pendingTtsText = MutableStateFlow("")
     val pendingTtsText: StateFlow<String> = _pendingTtsText.asStateFlow()
 
@@ -331,20 +327,10 @@ class ChatViewModel @Inject constructor(
     private var _financialContext: String = ""
 
     init {
-        viewModelScope.launch(Dispatchers.IO) {
-            val currentState = modelRepository.modelState.first()
-            if (currentState != ModelState.DOWNLOADING) {
-                val isDownloaded = modelRepository.isModelDownloaded()
-                withContext(Dispatchers.Main) {
-                    modelRepository.updateModelState(
-                        if (isDownloaded) ModelState.READY else ModelState.NOT_DOWNLOADED
-                    )
-                }
-            }
-        }
+        // No file I/O here — ModelRepository singleton already has correct state
         loadFinancialContext()
     }
-    /** Auto-loads the user's transaction data from the repository on startup */
+
     private fun loadFinancialContext() {
         viewModelScope.launch(Dispatchers.IO) {
             try {
@@ -357,7 +343,6 @@ class ChatViewModel @Inject constructor(
         }
     }
 
-    /** Compact plain-text version of ChatContext for the system prompt */
     private fun formatContext(ctx: ChatContext): String = buildString {
         appendLine("Today: ${ctx.currentDate}")
         appendLine("This month — Income: ${ctx.monthSummary.totalIncome}, Expenses: ${ctx.monthSummary.totalExpense}, Transactions: ${ctx.monthSummary.transactionCount}")
@@ -407,10 +392,6 @@ class ChatViewModel @Inject constructor(
 
     // ─── Send message ─────────────────────────────────────────────────────────
 
-    /**
-     * @param fromVoice  pass true when called from onVoiceResult()
-     *                   so the AI reply is automatically spoken back
-     */
     fun sendMessage(userText: String, fromVoice: Boolean = false) {
         if (userText.isBlank() || _uiState.value.isLoading) return
 
@@ -437,7 +418,6 @@ class ChatViewModel @Inject constructor(
                 _currentResponse.value = ""
                 _uiState.value = _uiState.value.copy(isLoading = false)
 
-                // If user spoke their question, speak the answer back
                 if (_voiceModeActive.value) {
                     _pendingTtsText.value = reply
                 }
@@ -529,7 +509,6 @@ class ChatViewModel @Inject constructor(
     fun onVoiceListeningStarted() { _isListening.value = true }
     fun onVoiceListeningStopped() { _isListening.value = false }
 
-    /** Voice recognised → send with fromVoice=true so reply is auto-spoken */
     fun onVoiceResult(text: String) {
         _isListening.value = false
         if (text.isNotBlank()) sendMessage(text, fromVoice = true)
@@ -539,22 +518,17 @@ class ChatViewModel @Inject constructor(
 
     fun onTtsSpeakingStopped() {
         _speakingMessageId.value = 0L
-        // After speaking the reply, re-activate listening (continuous voice loop)
         if (_voiceModeActive.value) {
             _isListening.value = true
         }
     }
 
-    /** ChatScreen calls this after consuming pendingTtsText */
     fun onPendingTtsConsumed() { _pendingTtsText.value = "" }
 
-    /** Stop voice mode (mic button tap while in voice mode) */
     fun stopVoiceMode() {
         _voiceModeActive.value = false
         _isListening.value = false
     }
-
-    // ─── Misc ─────────────────────────────────────────────────────────────────
 
     fun clearChat() {
         _messages.value = emptyList()
