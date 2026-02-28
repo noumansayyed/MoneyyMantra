@@ -496,12 +496,16 @@ class ChatViewModel @Inject constructor(
     }
 
     private fun friendlyError(raw: String?): String = when {
-        raw == null                             -> "Something went wrong. Please try again."
-        raw.contains("401")                     -> "Invalid API key. Check your OpenAI key."
-        raw.contains("429")                     -> "Too many requests. Wait a moment and retry."
-        raw.contains("insufficient_quota")      -> "OpenAI quota exceeded. Check your plan."
-        raw.contains("context_length_exceeded") -> "Chat is too long. Please clear and start fresh."
-        else                                    -> raw
+        raw == null                             -> "MoneyyMantra AI is unavailable. Please try again."
+        raw.contains("401")                     -> "AI service configuration error. Please contact support."
+        raw.contains("429")                     -> "AI service is busy. Please wait a moment and retry."
+        raw.contains("insufficient_quota")      -> "AI service limit reached. Please try again later."
+        raw.contains("context_length_exceeded") -> "Conversation is too long. Please clear chat and start fresh."
+        raw.contains("sk-")                     -> "AI service is temporarily unavailable. Please try again."
+        raw.contains("api")                     -> "AI service is temporarily unavailable. Please try again."
+        raw.contains("key")                     -> "AI service is temporarily unavailable. Please try again."
+        raw.contains("openai")                  -> "AI service is temporarily unavailable. Please try again."
+        else                                    -> "MoneyyMantra AI encountered an error. Please try again."
     }
 
     // ─── Voice callbacks ──────────────────────────────────────────────────────
